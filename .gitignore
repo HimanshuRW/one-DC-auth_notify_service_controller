@@ -1,0 +1,16 @@
+
+login.sh
+final.sh
+bot.txt
+mysql/db-data/
+
+mysql/
+*.env
+bot.txt
+login.sh
+final.sh
+
+auth/Dockerfile.dev
+notify/Dockerfile.dev
+service_controller/Dockerfile.dev
+new_service.md

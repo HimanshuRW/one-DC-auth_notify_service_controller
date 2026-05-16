@@ -1,0 +1,176 @@
+version: "3.8"
+
+networks:
+  app-network:
+    driver: bridge
+
+services:
+  nginx:
+    image: nginx:alpine
+    container_name: nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf
+      - ./certs:/etc/nginx/certs
+      - ./swagger_code_gen:/usr/share/nginx/html/swagger_code_gen
+    networks:
+      - app-network
+    depends_on:
+      - auth
+      - catalog
+      # - notification
+      - service_controller
+
+  rabbitmq:
+    image: rabbitmq:3.8
+    container_name: rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q check_port_connectivity || exit 1"]
+      interval: 5s
+      retries: 10
+      start_period: 4s
+      timeout: 4s
+
+  mysql:
+    image: mysql:5.7
+    container_name: mysql
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: 123456
+      MYSQL_DATABASE: 1dc_authentication_service
+      MYSQL_USER: OneDayCart
+      MYSQL_PASSWORD: 123456
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "--host=localhost", "--user=OneDayCart", "--password=123456"]
+      interval: 4s
+      retries: 5
+      start_period: 2s
+      timeout: 4s
+    volumes:
+      - ./mysql/db-data:/var/lib/mysql
+      - ./mysql/init.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - app-network
+
+  notification:
+    build:
+      context: ./notify
+      dockerfile: Dockerfile.dev
+    container_name: notification_service
+    environment:
+      DB_HOST: mysql
+      RABBITMQ_HOST: rabbitmq
+    volumes:
+      - ./notify/notification_service:/app/notification_service
+    ports:
+      - "8000:80"
+    command: sh -c "redis-server --daemonize yes && nodemon -L app.js"
+    networks:
+      - app-network
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+      service_controller:
+        condition: service_healthy
+
+  auth:
+    build:
+      context: ./auth
+      dockerfile: Dockerfile.dev
+    container_name: auth_service
+    volumes:
+      - ./auth/auth_service:/app/auth_service
+      - /app/auth_service/node_modules  # Prevent overwriting node_modules with local volume
+    environment:
+      DB_HOST: mysql
+      RABBITMQ_HOST: rabbitmq
+    command: sh -c "redis-server --daemonize yes && nodemon -L app.js"
+    networks:
+      - app-network
+    depends_on:
+      service_controller:
+        condition: service_healthy
+      dynamodb_local:
+        condition: service_healthy
+
+  catalog:
+    image: registry.gitlab.com/vs3054637/1dc/catalog_service:dev
+    container_name: catalog_service
+    environment:
+      DB_HOST: mysql
+      RABBITMQ_HOST: rabbitmq
+    command: sh -c "redis-server --daemonize yes && nodemon -L app.js"
+    networks:
+      - app-network
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+      service_controller:
+        condition: service_healthy
+
+  service_controller:
+    # image: registry.gitlab.com/vs3054637/1dc/service_controller:dev
+    build:
+        context: ./service_controller
+        dockerfile: Dockerfile.dev
+    volumes:
+        - ./service_controller/service_controller:/app/service_controller
+        - /app/service_controller/node_modules  # Prevent overwriting node_modules with local volume
+    container_name: service_controller
+    environment:
+      DB_HOST: mysql
+      RABBITMQ_HOST: rabbitmq
+    command: nodemon -L app.js
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "http://localhost:8002/service_controller/test"]
+      interval: 5s
+      retries: 6
+      start_period: 4s
+      timeout: 3s
+    networks:
+      - app-network
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+  
+      
+  phpmyadmin:
+    image: phpmyadmin/phpmyadmin
+    container_name: phpmyadmin
+    ports:
+      - "8080:80"
+    environment:
+      PMA_HOST: mysql
+      MYSQL_ROOT_PASSWORD: 123456
+      MYSQL_USER: OneDayCart
+      MYSQL_PASSWORD: 123456
+    networks:
+      - app-network
+
+  dynamodb_local:
+    image: amazon/dynamodb-local
+    container_name: dynamodb
+    ports:
+      - "8002:8002"
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null -w '%{http_code}' http://localhost:8000 | grep -q '^4' || exit 1"]
+      interval: 3s
+      retries: 10
+      start_period: 2s
+      timeout: 3s
